@@ -3,7 +3,6 @@ import numpy as np
 import logging
 import os
 
-# Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
 class BoardDetector:
@@ -25,7 +24,7 @@ class BoardDetector:
         """Load reference images from dataset directory"""
         dataset_dir = 'dataset'
         if not os.path.exists(dataset_dir):
-            logging.warning("Dataset directory not found. Classification will rely on heuristics (not implemented).")
+            logging.warning("Dataset directory not found.")
             return
 
         for label in ['X', 'O', 'Empty']:
@@ -44,7 +43,7 @@ class BoardDetector:
                             img = cv2.resize(thresh, (50, 50))
                             self.dataset[label].append(img)
                             
-                            # Data Augmentation: Add rotated versions
+                            # Add rotated versions for data augmentation
                             rows, cols = img.shape
                             for angle in [-15, 15]:
                                 M = cv2.getRotationMatrix2D((cols/2, rows/2), angle, 1)
@@ -94,12 +93,12 @@ class BoardDetector:
             rect = np.zeros((4, 2), dtype="float32")
             
             s = pts.sum(axis=1)
-            rect[0] = pts[np.argmin(s)]
-            rect[2] = pts[np.argmax(s)]
+            rect[0] = pts[np.argmin(s)]     # top left tl
+            rect[2] = pts[np.argmax(s)]     # bottom right br
             
             diff = np.diff(pts, axis=1)
-            rect[1] = pts[np.argmin(diff)]
-            rect[3] = pts[np.argmax(diff)]
+            rect[1] = pts[np.argmin(diff)]  # top right tr
+            rect[3] = pts[np.argmax(diff)]  # bottom left bl
             
             (tl, tr, br, bl) = rect
             widthA = np.linalg.norm(br - bl)
@@ -117,6 +116,7 @@ class BoardDetector:
                 [0, maxHeight - 1]], dtype="float32")
             
             M = cv2.getPerspectiveTransform(rect, dst)
+            # Apply perspective transform to the original image
             warped = cv2.warpPerspective(img, M, (maxWidth, maxHeight))
             return warped
         except Exception as e:
@@ -135,12 +135,13 @@ class BoardDetector:
         
         for i in range(3):
             for j in range(3):
+                # Calculate cell boundaries
                 startY = i * cell_height
                 endY = (i + 1) * cell_height
                 startX = j * cell_width
                 endX = (j + 1) * cell_width
                 
-                margin = 15
+                margin = 15      # To avoid border lines 
                 y1 = max(startY + margin, 0)
                 y2 = min(endY - margin, h)
                 x1 = max(startX + margin, 0)
@@ -156,10 +157,9 @@ class BoardDetector:
         if cell_img is None or cell_img.size == 0:
             return 'Empty'
             
-        # Check if we have a dataset
+        # Check dataset
         has_data = any(len(imgs) > 0 for imgs in self.dataset.values())
         if not has_data:
-            # Fallback to simple heuristic if no data (or return Empty)
             return 'Empty'
 
         # Preprocess current cell
@@ -190,7 +190,7 @@ class BoardDetector:
                     max_sim[label] = similarity
         
         # User heuristic: Only accept Empty if similarity > 80%
-        # Otherwise force choice between X and O
+        # Otherwise force choice between X and O  (En iyi performansı bu şekilde verdi duruma göre değer değiştirilebilir)
         if max_sim['Empty'] > 80.0:
             return 'Empty'
         else:
@@ -225,15 +225,16 @@ class BoardDetector:
 
     def process_frame(self, frame):
         """Main processing loop for a single frame"""
-        self.frame_count += 1
+        self.frame_count += 1 
         display_frame = frame.copy()
         
-        # Process every 2nd frame
+        # Process every 2nd frame (performans için yaygın bir kullanım olarak gösteriyor)
         if self.frame_count % 2 == 0:
             edged = self.preprocess_image(frame)
             board_contour = self.find_board_contour(edged)
             
             if board_contour is not None:
+                # Find and draw board contour as green
                 cv2.drawContours(display_frame, [board_contour], -1, (0, 255, 0), 3)
                 warped = self.perspective_transform(board_contour, frame)
                 
@@ -253,6 +254,7 @@ class BoardDetector:
     def get_stable_state(self):
         return self.stable_board_state
 
+    # Oyun yeniden başlatıldığında stable state'ı güncellemek için
     def force_update_state(self):
         self.stable_board_state = self.current_detections.copy()
         # Reset history to the forced state
