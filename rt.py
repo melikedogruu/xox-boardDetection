@@ -2,6 +2,8 @@ import cv2
 import logging
 import argparse
 import sys
+import urllib.request
+import urllib.error
 from board_detector import BoardDetector
 
 # Configure logging
@@ -75,13 +77,40 @@ def process_static_image(image_path):
     cv2.waitKey(0)
     cv2.destroyAllWindows()
 
-def run_camera():
+def run_camera(source=0):
     # Initialize camera
-    cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
+    # Try to convert source to int if it looks like a number (for camera index)
+    try:
+        source = int(source)
+    except ValueError:
+        # It's a URL - Check connection first
+        logging.info(f"Checking connection to {source}...")
+        try:
+            urllib.request.urlopen(source, timeout=3)
+            logging.info("Connection check passed!")
+        except urllib.error.URLError as e:
+            logging.error(f"Connection failed: {e.reason}")
+            logging.error("POSSIBLE CAUSES:")
+            logging.error("1. Phone and Computer are not on the same Wi-Fi network.")
+            logging.error("2. The IP address changed.")
+            logging.error("3. Firewall is blocking the connection.")
+            logging.error(f"TIP: Try opening {source} in your browser.")
+            return
+        except Exception as e:
+            logging.error(f"Error checking URL: {e}")
+
+    logging.info(f"Attempting to open camera source: {source}")
+    cap = cv2.VideoCapture(source)
+    
+    # If default index 0 fails and no specific source was provided, try 1
+    if not cap.isOpened() and source == 0:
+        logging.info("Camera 0 failed, trying Camera 1...")
         cap = cv2.VideoCapture(1)
+
     if not cap.isOpened():
-        logging.error("No camera found!")
+        logging.error(f"No camera found at source: {source}")
+        if isinstance(source, str):
+             logging.error("TIP: For IP Webcam, make sure to add '/video' to the URL (e.g., http://192.168.1.5:8080/video)")
         return
 
     logging.info("Camera opened successfully!")
@@ -90,12 +119,24 @@ def run_camera():
     
     detector = BoardDetector()
     
+    # Create a window for controls
+    cv2.namedWindow('Control')
+    # Create trackbar for Empty Threshold (0-100)
+    # Default 70. User can slide it.
+    def nothing(x):
+        pass
+    cv2.createTrackbar('Sensitivity', 'Control', 70, 100, nothing)
+
     while True:
         ret, frame = cap.read()
         if not ret:
             logging.error("Failed to grab frame")
             break
         
+        # Update detector threshold from trackbar
+        sensitivity = cv2.getTrackbarPos('Sensitivity', 'Control')
+        detector.empty_threshold = float(sensitivity)
+
         display_frame, warped, detected = detector.process_frame(frame)
         
         if detected and warped is not None:
@@ -137,6 +178,10 @@ def run_camera():
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
             y_offset += 20
         
+        # Display sensitivity on screen
+        frame_h = display_frame.shape[0]
+        cv2.putText(display_frame, f"Sensitivity: {sensitivity}", (10, frame_h-20), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
         
         cv2.imshow('Tic Tac Toe - STABLE Camera View', display_frame)
@@ -158,12 +203,13 @@ def run_camera():
 def main():
     parser = argparse.ArgumentParser(description='XOX Board Detector')
     parser.add_argument('--image', type=str, help='Path to image file to process')
+    parser.add_argument('--camera', type=str, default='0', help='Camera index (0, 1) or URL (http://...)')
     args = parser.parse_args()
 
     if args.image:
         process_static_image(args.image)
     else:
-        run_camera()
+        run_camera(args.camera)
 
 if __name__ == "__main__":
     main()

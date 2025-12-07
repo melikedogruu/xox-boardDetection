@@ -16,6 +16,10 @@ class BoardDetector:
         self.last_valid_warped = None
         self.frame_count = 0
         
+        # Default threshold for Empty detection (0-100)
+        # Higher = Stricter (Must be very similar to Empty sample)
+        self.empty_threshold = 70.0
+        
         # Load dataset
         self.dataset = {'X': [], 'O': [], 'Empty': []}
         self.load_dataset()
@@ -35,8 +39,9 @@ class BoardDetector:
                         img_path = os.path.join(path, filename)
                         img = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE)
                         if img is not None:
-                            # Preprocess dataset image same as input
-                            _, thresh = cv2.threshold(img, 127, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+                            # Preprocess dataset image same as input (Adaptive Threshold)
+                            thresh = cv2.adaptiveThreshold(img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                                         cv2.THRESH_BINARY_INV, 25, 10)
                             # Apply Gaussian Blur to smooth out noise/pixel differences
                             thresh = cv2.GaussianBlur(thresh, (5, 5), 0)
                             # Resize to fixed size for comparison
@@ -64,11 +69,23 @@ class BoardDetector:
         return enhanced
 
     def preprocess_image(self, img):
-        """Convert to grayscale and detect edges"""
+        """Convert to grayscale and detect edges using Adaptive Thresholding"""
         enhanced = self.improve_lighting_conditions(img)
         gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY)
         blurred = cv2.GaussianBlur(gray, (7, 7), 0)
-        edged = cv2.Canny(blurred, 30, 100)
+        
+        # Use Adaptive Thresholding instead of Canny for better shadow handling
+        # Block size 25 (was 11), C=5 are standard starting points
+        thresh = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                     cv2.THRESH_BINARY_INV, 25, 5)
+                                     
+        # Clean up noise
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3,3))
+        thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel)
+        
+        # Canny is still useful for contours, but let's try using the thresholded map directly
+        # or Canny on the thresholded map
+        edged = cv2.Canny(thresh, 30, 100)
         return edged
 
     def find_board_contour(self, edged_img):
@@ -123,33 +140,116 @@ class BoardDetector:
             logging.error(f"Perspective transform failed: {e}")
             return None
 
+    def find_grid_lines(self, warped_img, is_vertical=True):
+        """Find the two main grid lines using projection profiles"""
+        if is_vertical:
+            # Sum columns (reduce to row vector)
+            projection = cv2.reduce(warped_img, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S).flatten()
+            length = warped_img.shape[1]
+        else:
+            # Sum rows (reduce to column vector)
+            projection = cv2.reduce(warped_img, 1, cv2.REDUCE_SUM, dtype=cv2.CV_32S).flatten()
+            length = warped_img.shape[0]
+            
+        # Invert projection if lines are black on white (which they are for paper)
+        # We want peaks where the lines are (dark pixels = low value usually, but depends on threshold)
+        # Let's assume binary threshold: Lines are 0 (black), Background is 255 (white).
+        # So lines will be valleys (low sum).
+        # Inverted threshold (Lines=255, Bg=0) -> Lines are peaks.
+        
+        # Use Otsu's thresholding for robustness against lighting
+        if len(warped_img.shape) == 3:
+            gray = cv2.cvtColor(warped_img, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = warped_img
+            
+        # Blur slightly to reduce noise
+        blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+        _, thresh = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        
+        if is_vertical:
+            projection = cv2.reduce(thresh, 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S).flatten()
+        else:
+            projection = cv2.reduce(thresh, 1, cv2.REDUCE_SUM, dtype=cv2.CV_32S).flatten()
+
+        # We expect 2 main lines roughly at 1/3 and 2/3
+        # Search window for first line: 15% to 50%
+        # Search window for second line: 50% to 85%
+        
+        start1 = int(length * 0.15)
+        end1 = int(length * 0.50)
+        
+        start2 = int(length * 0.50)
+        end2 = int(length * 0.85)
+        
+        # Find max in regions
+        if end1 > start1 and end2 > start2:
+            line1 = start1 + np.argmax(projection[start1:end1])
+            line2 = start2 + np.argmax(projection[start2:end2])
+            
+            # Check if these peaks are significant (simple heuristic)
+            # If the image is empty, argmax returns something but it's noise.
+            # We'll trust them for now, but fallback if they are too close to edges is handled by windows.
+            return line1, line2
+            
+        return None, None
+
     def extract_cells(self, warped_img):
-        """Split the warped board image into 9 cells"""
+        """Split the warped board image into 9 cells using smart grid detection"""
         if warped_img is None:
             return []
             
         cells = []
         h, w = warped_img.shape[:2]
-        cell_height = h // 3
-        cell_width = w // 3
+        
+        # Default to thirds
+        x1, x2 = w // 3, (2 * w) // 3
+        y1, y2 = h // 3, (2 * h) // 3
+        
+        # Try to find actual lines
+        # Use grayscale for projection
+        if len(warped_img.shape) == 3:
+            gray = cv2.cvtColor(warped_img, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = warped_img
+            
+        found_x1, found_x2 = self.find_grid_lines(gray, is_vertical=True)
+        found_y1, found_y2 = self.find_grid_lines(gray, is_vertical=False)
+        
+        if found_x1 is not None:
+            x1, x2 = found_x1, found_x2
+            logging.info(f"Smart Grid X: {x1}, {x2}")
+            
+        if found_y1 is not None:
+            y1, y2 = found_y1, found_y2
+            logging.info(f"Smart Grid Y: {y1}, {y2}")
+
+        # Define boundaries
+        xs = [0, x1, x2, w]
+        ys = [0, y1, y2, h]
         
         for i in range(3):
             for j in range(3):
                 # Calculate cell boundaries
-                startY = i * cell_height
-                endY = (i + 1) * cell_height
-                startX = j * cell_width
-                endX = (j + 1) * cell_width
+                startY = ys[i]
+                endY = ys[i+1]
+                startX = xs[j]
+                endX = xs[j+1]
                 
-                margin = 15      # To avoid border lines 
-                y1 = max(startY + margin, 0)
-                y2 = min(endY - margin, h)
-                x1 = max(startX + margin, 0)
-                x2 = min(endX - margin, w)
+                margin = 10      # Reduced margin for hand-drawn
+                y_start_cell = max(startY + margin, 0)
+                y_end_cell = min(endY - margin, h)
+                x_start_cell = max(startX + margin, 0)
+                x_end_cell = min(endX - margin, w)
                 
-                cell = warped_img[y1:y2, x1:x2]
-                if cell.size > 0:
+                # Safety check
+                if y_end_cell > y_start_cell and x_end_cell > x_start_cell:
+                    cell = warped_img[y_start_cell:y_end_cell, x_start_cell:x_end_cell]
                     cells.append(cell)
+                else:
+                    # Fallback to empty if invalid
+                    cells.append(np.zeros((50,50), dtype=np.uint8))
+                    
         return cells
 
     def classify_cell_contour(self, cell_img):
@@ -168,8 +268,11 @@ class BoardDetector:
         else:
             gray_cell = cell_img
             
-        # Apply same thresholding as dataset
-        _, thresh = cv2.threshold(gray_cell, 127, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+        # Apply Adaptive Thresholding for classification
+        # This ensures ink is separated from paper even with shadows
+        thresh = cv2.adaptiveThreshold(gray_cell, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                     cv2.THRESH_BINARY_INV, 25, 10)
+                                     
         # Apply Gaussian Blur to smooth out noise/pixel differences
         thresh = cv2.GaussianBlur(thresh, (5, 5), 0)
         resized_cell = cv2.resize(thresh, (50, 50))
@@ -189,11 +292,18 @@ class BoardDetector:
                 if similarity > max_sim[label]:
                     max_sim[label] = similarity
         
-        # User heuristic: Only accept Empty if similarity > 80%
-        # Otherwise force choice between X and O  (En iyi performansı bu şekilde verdi duruma göre değer değiştirilebilir)
-        if max_sim['Empty'] > 80.0:
+        # User heuristic: Only accept Empty if similarity > threshold
+        # Otherwise force choice between X and O
+        if max_sim['Empty'] > self.empty_threshold:
             return 'Empty'
         else:
+            # NEW: Minimum confidence check
+            # If it's not Empty, but also doesn't look like X or O (e.g. just noise/shadow),
+            # then treat it as Empty.
+            min_symbol_confidence = 50.0
+            if max_sim['X'] < min_symbol_confidence and max_sim['O'] < min_symbol_confidence:
+                return 'Empty'
+
             if max_sim['X'] > max_sim['O']:
                 return 'X'
             else:

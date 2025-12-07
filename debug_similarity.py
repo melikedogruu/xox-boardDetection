@@ -36,7 +36,11 @@ def debug_similarity(image_path, cell_index=0):
     else:
         gray_cell = cell
         
-    _, thresh = cv2.threshold(gray_cell, 127, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    # Apply Adaptive Thresholding for classification
+    # Block size 11, C=2 for high sensitivity
+    thresh = cv2.adaptiveThreshold(gray_cell, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                 cv2.THRESH_BINARY_INV, 11, 2)
+    
     resized_cell = cv2.resize(thresh, (50, 50))
     
     print("\n--- Similarity Analysis (Lower L2 Distance = Better Match) ---")
@@ -45,19 +49,27 @@ def debug_similarity(image_path, cell_index=0):
     
     for label, samples in detector.dataset.items():
         for i, sample in enumerate(samples):
-            # Calculate L2 norm
-            diff = cv2.norm(resized_cell, sample, cv2.NORM_L2)
+            # Use Template Matching for shift-invariance
+            # Pad the input cell to allow for small shifts
+            padded = cv2.copyMakeBorder(resized_cell, 5, 5, 5, 5, cv2.BORDER_CONSTANT, value=0)
             
-            # Also calculate a "similarity percentage" for user intuition
-            # Max possible distance for 50x50 image with 0-255 values is sqrt(50*50*255^2) ≈ 12750
-            max_dist = np.sqrt(50 * 50 * 255**2)
-            similarity = max(0, (1 - diff / max_dist) * 100)
+            # Match template
+            # TM_CCOEFF_NORMED returns 1 for perfect match, -1 for perfect inverse
+            res = cv2.matchTemplate(padded, sample, cv2.TM_CCOEFF_NORMED)
+            _, max_val, _, _ = cv2.minMaxLoc(res)
+            
+            # Convert correlation (-1 to 1) to percentage (0 to 100)
+            # We only care about positive correlation
+            similarity = max(0, max_val * 100)
+            
+            # Store distance as 1 - correlation for sorting (lower is better)
+            diff = 1 - max_val
             
             results.append({
                 'label': label,
                 'index': i,
                 'distance': diff,
-                'similarity': similarity
+                'similarity': similarity,
             })
 
     # Sort by distance (best match first)
@@ -65,18 +77,24 @@ def debug_similarity(image_path, cell_index=0):
     
     # Aggregate max similarity per class
     max_sim = {'X': 0.0, 'O': 0.0, 'Empty': 0.0}
+    best_indices = {'X': -1, 'O': -1, 'Empty': -1}
     
     for res in results:
         label = res['label']
         if res['similarity'] > max_sim[label]:
             max_sim[label] = res['similarity']
+            best_indices[label] = res['index']
             
     # Find best match
     best_match = max(max_sim, key=max_sim.get)
     
-    print(f"\ncell{cell_index}: x similarity: {max_sim['X']:.1f}% , o similarity: {max_sim['O']:.1f}% , empty similarity: {max_sim['Empty']:.1f}% final decision: {best_match}")
+    print(f"\ncell{cell_index}:")
+    print(f"  X: {max_sim['X']:.1f}% (Index {best_indices['X']})")
+    print(f"  O: {max_sim['O']:.1f}% (Index {best_indices['O']})")
+    print(f"  E: {max_sim['Empty']:.1f}% (Index {best_indices['Empty']})")
+    print(f"  Final: {best_match}")
 
 if __name__ == "__main__":
     # Test on all cells 
     for i in range(9):
-        debug_similarity('test12.jpeg', cell_index=i)
+        debug_similarity('test15.jpeg', cell_index=i)

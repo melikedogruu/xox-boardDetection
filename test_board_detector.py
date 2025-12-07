@@ -7,7 +7,7 @@ from board_detector import BoardDetector
 class TestBoardDetector(unittest.TestCase):
     def setUp(self):
         self.detector = BoardDetector()
-        self.board_img = cv2.imread('board.png')
+        self.board_img = cv2.imread('test14.png')
 
     def test_initialization(self):
         self.assertEqual(self.detector.stable_board_state, ['Empty'] * 9)
@@ -51,7 +51,7 @@ class TestBoardDetector(unittest.TestCase):
         self.assertEqual(state, ['Empty'] * 9)
 
     def test_detection_on_testBoard_jpeg(self):
-        img = cv2.imread('testBoard.jpeg')
+        img = cv2.imread('test14.jpeg')
         if img is None:
             self.skipTest("testBoard.jpeg not found")
             

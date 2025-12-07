@@ -54,4 +54,4 @@ def test_on_image(image_path):
         print("No board contour found.")
 
 if __name__ == "__main__":
-    test_on_image('test12.jpeg')
+    test_on_image('test14.jpeg')
